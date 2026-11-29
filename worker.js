@@ -1,66 +1,408 @@
-// Cloudflare Worker — keep BOT_TOKEN and ADMIN_CHAT_ID in Worker Secrets.
-const json = (data, status=200) => new Response(JSON.stringify(data), {status,headers:{"Content-Type":"application/json","Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"Content-Type","Access-Control-Allow-Methods":"GET,POST,OPTIONS"}});
-const random = n => [...crypto.getRandomValues(new Uint8Array(n))].map(x=>x.toString(16).padStart(2,"0")).join("");
-async function tg(env, method, body){const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const j=await r.json();if(!j.ok)throw new Error(j.description||"Telegram API error");return j.result;}
-async function getReq(env,id){return await env.REQUESTS.get(id,"json");}
-async function putReq(env,x){await env.REQUESTS.put(x.id,JSON.stringify(x),{expirationTtl:60*60*24*30});}
-function safe(s){return String(s||"").replace(/[<>&]/g,c=>({"<":"&lt;",">":"&gt;","&":"&amp;"}[c]));}
-async function notifyAdmin(env,x,photo){
- const text=`طلب خدمة خاصة جديد\nرقم الطلب: ${x.id}\nالاسم: ${safe(x.name)}\nالمواليد: ${safe(x.birth)}\nالهاتف: ${safe(x.phone)}\nالمحافظة: ${safe(x.province)}\nالعنوان: ${safe(x.address)}\nملاحظات: ${safe(x.details||"لا يوجد")}\nأجور الخدمة المذكورة: 15000 د.ع — ليست رسماً حكومياً\nحالة الدفع: ${photo?"وصل إثبات صورة للمراجعة":"لم يصل إثبات بعد"}\nتنبيه: راجع الإيصال يدوياً ولا تطلب PIN أو رقم شحن سري.`;
- const reply_markup={inline_keyboard:[[{text:"موافقة على استلام الخدمة",callback_data:`${x.id}|approve`},{text:"رفض الطلب",callback_data:`${x.id}|reject`}]]};
- if(photo){await tg(env,"sendPhoto",{chat_id:env.ADMIN_CHAT_ID,photo,caption:text.slice(0,950),reply_markup});}
- else{await tg(env,"sendMessage",{chat_id:env.ADMIN_CHAT_ID,text,reply_markup});}
+// Cloudflare Worker for Million Land Form
+// Keep secrets private.
+
+const FORM_ORIGIN = "https://salah1996hadi-ship-it.github.io";
+
+function json(data, status = 200, origin = FORM_ORIGIN) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Vary": "Origin"
+    }
+  });
+}
+
+const random = (n) =>
+  [...crypto.getRandomValues(new Uint8Array(n))]
+    .map(x => x.toString(16).padStart(2, "0"))
+    .join("");
+
+async function tg(env, method, body) {
+  if (!env.BOT_TOKEN) throw new Error("BOT_TOKEN missing");
+
+  const response = await fetch(
+    `https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }
+  );
+
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.description || "Telegram error");
+  return result.result;
+}
+
+async function getReq(env, id) {
+  return await env.REQUESTS.get(id, "json");
+}
+
+async function putReq(env, item) {
+  await env.REQUESTS.put(item.id, JSON.stringify(item), {
+    expirationTtl: 2592000
+  });
+}
+
+function safe(value) {
+  return String(value || "").replace(/[<>&]/g, c => ({
+    "<": "&lt;",
+    ">": "&gt;",
+    "&": "&amp;"
+  }[c]));
+}
+
+async function notifyAdmin(env, item) {
+  const message =
+    `طلب خدمة خاصة جديد\n` +
+    `رقم الطلب: ${item.id}\n` +
+    `الاسم: ${safe(item.name)}\n` +
+    `المواليد: ${safe(item.birth)}\n` +
+    `الهاتف: ${safe(item.phone)}\n` +
+    `المحافظة: ${safe(item.province)}\n` +
+    `العنوان: ${safe(item.address)}\n` +
+    `ملاحظات: ${safe(item.details || "لا يوجد")}\n` +
+    `أجور الخدمة: 15000 د.ع — ليست رسماً حكومياً\n` +
+    `حالة الدفع: لم يصل إثبات بعد`;
+
+  const buttons = {
+    inline_keyboard: [[
+      {
+        text: "موافقة على استلام الخدمة",
+        callback_data: `${item.id}|approve`
+      },
+      {
+        text: "رفض الطلب",
+        callback_data: `${item.id}|reject`
+      }
+    ]]
+  };
+
+  await tg(env, "sendMessage", {
+    chat_id: env.ADMIN_CHAT_ID,
+    text: message,
+    reply_markup: buttons
+  });
+}
+async function handleTelegramUpdate(request, env) {
+  const suppliedSecret = request.headers.get(
+    "X-Telegram-Bot-Api-Secret-Token"
+  );
+
+  if (
+    !env.TELEGRAM_WEBHOOK_SECRET ||
+    suppliedSecret !== env.TELEGRAM_WEBHOOK_SECRET
+  ) {
+    return json({ error: "Unauthorized" }, 401, "*");
+  }
+
+  const update = await request.json();
+
+  if (update.message?.text?.trim() === "/start") {
+    const chatId = update.message.chat.id;
+    const isAdmin =
+      String(chatId) === String(env.ADMIN_CHAT_ID);
+
+    await tg(env, "sendMessage", {
+      chat_id: chatId,
+      text: isAdmin
+        ? "أهلاً بك. تم تشغيل بوت إدارة الطلبات."
+        : "أهلاً بك. هذا بوت إشعارات لخدمة إلكترونية خاصة."
+    });
+
+    return json({ ok: true });
+  }
+
+  if (update.callback_query) {
+    const query = update.callback_query;
+    const [id, action] = String(query.data || "").split("|");
+
+    if (
+      String(query.from?.id) !== String(env.ADMIN_CHAT_ID) ||
+      String(query.message?.chat?.id) !== String(env.ADMIN_CHAT_ID)
+    ) {
+      await tg(env, "answerCallbackQuery", {
+        callback_query_id: query.id,
+        text: "غير مخوّل"
+      });
+      return json({ ok: true });
+    }
+
+    const item = await getReq(env, id);
+
+    if (!item || !["approve", "reject"].includes(action)) {
+      await tg(env, "answerCallbackQuery", {
+        callback_query_id: query.id,
+        text: "الطلب غير موجود"
+      });
+      return json({ ok: true });
+    }
+
+    if (item.status !== "payment_received") {
+      await tg(env, "answerCallbackQuery", {
+        callback_query_id: query.id,
+        text: "لم يصل إثبات الدفع بعد"
+      });
+      return json({ ok: true });
+    }
+
+    item.status =
+      action === "approve" ? "approved" : "rejected";
+
+    item.reviewedAt = new Date().toISOString();
+    await putReq(env, item);
+
+    await tg(env, "answerCallbackQuery", {
+      callback_query_id: query.id,
+      text: action === "approve" ? "تمت الموافقة" : "تم الرفض"
+    });
+
+    await tg(env, "editMessageReplyMarkup", {
+      chat_id: query.message.chat.id,
+      message_id: query.message.message_id,
+      reply_markup: { inline_keyboard: [] }
+    });
+
+    await tg(env, "sendMessage", {
+      chat_id: env.ADMIN_CHAT_ID,
+      text: `تم تحديث الطلب ${id}: ${item.status}`
+    });
+  }
+
+  return json({ ok: true });
 }
 export default {
- async fetch(req,env){
-  const url=new URL(req.url);
-  if(req.method==="OPTIONS")return new Response(null,{headers:{"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"Content-Type","Access-Control-Allow-Methods":"GET,POST,OPTIONS"}});
-  if(url.pathname==="/telegram-webhook"&&req.method==="POST"){
-   const update=await req.json();
-   if(update.callback_query){
-    const q=update.callback_query;const [id,action]=(q.data||"").split("|");
-    if(q.from?.id && String(q.message?.chat?.id)!==String(env.ADMIN_CHAT_ID)){await tg(env,"answerCallbackQuery",{callback_query_id:q.id,text:"غير مخوّل"});return json({ok:true});}
-    const x=await getReq(env,id);
-    if(x&&["approve","reject"].includes(action)){
-     x.status=action==="approve"?"approved":"rejected";x.reviewedAt=new Date().toISOString();await putReq(env,x);
-     await tg(env,"answerCallbackQuery",{callback_query_id:q.id,text:action==="approve"?"تمت الموافقة":"تم الرفض"});
-     await tg(env,"editMessageReplyMarkup",{chat_id:q.message.chat.id,message_id:q.message.message_id,reply_markup:{inline_keyboard:[]}});
-     await tg(env,"sendMessage",{chat_id:env.ADMIN_CHAT_ID,text:`تم تحديث الطلب ${id}: ${x.status==="approved"?"موافقة على استلام الخدمة":"رفض"}`});
-    }else{await tg(env,"answerCallbackQuery",{callback_query_id:q.id,text:"الطلب غير موجود أو انتهت صلاحيته"});}
-   }
-   return json({ok:true});
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const origin = request.headers.get("Origin") || "";
+
+    if (request.method === "OPTIONS") {
+      if (origin !== FORM_ORIGIN) {
+        return new Response(null, { status: 403 });
+      }
+
+      return new Response(null, {
+        headers: {
+          "Access-Control-Allow-Origin": FORM_ORIGIN,
+          "Access-Control-Allow-Headers": "Content-Type",
+          "Access-Control-Allow-Methods": "GET,POST,OPTIONS"
+        }
+      });
+    }
+
+    if (
+      url.pathname === "/admin/set-webhook" &&
+      request.method === "GET"
+    ) {
+      const key = url.searchParams.get("key") || "";
+
+      if (
+        !env.WEBHOOK_SETUP_KEY ||
+        key !== env.WEBHOOK_SETUP_KEY
+      ) {
+        return json({ error: "Unauthorized" }, 401, "*");
+      }
+
+      if (!env.TELEGRAM_WEBHOOK_SECRET) {
+        return json({
+          error: "TELEGRAM_WEBHOOK_SECRET is missing"
+        }, 500, "*");
+      }
+
+      const webhookUrl = `${url.origin}/telegram-webhook`;
+
+      const result = await tg(env, "setWebhook", {
+        url: webhookUrl,
+        secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+        allowed_updates: ["message", "callback_query"],
+        drop_pending_updates: true
+      });
+
+      return json({
+        ok: true,
+        webhook: result,
+        message: "Telegram webhook configured"
+      }, 200, "*");
+    }
+
+    if (
+      url.pathname === "/telegram-webhook" &&
+      request.method === "POST"
+    ) {
+      return await handleTelegramUpdate(request, env);
+    }
+
+    if (origin && origin !== FORM_ORIGIN) {
+      return json({ error: "Origin not allowed" }, 403, origin);
+    }
+
+    if (
+      url.pathname === "/api/create" &&
+      request.method === "POST"
+    ) {
+      try {
+        if (
+          !env.REQUESTS ||
+          !env.BOT_TOKEN ||
+          !env.ADMIN_CHAT_ID
+        ) {
+          return json({
+            error: "Server configuration incomplete"
+          }, 500);
+        }
+
+        const body = await request.json();
+
+        for (const field of [
+          "name", "birth", "phone", "province", "address"
+        ]) {
+          if (!String(body[field] || "").trim()) {
+            return json({
+              error: "يرجى إكمال الحقول المطلوبة"
+            }, 400);
+          }
+        }
+
+        if (!body.consent) {
+          return json({
+            error: "الموافقة على استخدام البيانات مطلوبة"
+          }, 400);
+        }
+
+        const id =
+          "MLF-" +
+          Date.now().toString(36).toUpperCase() +
+          "-" +
+          random(3).toUpperCase();
+
+        const accessToken = random(24);
+
+        const item = {
+          id,
+          accessToken,
+          name: String(body.name).slice(0, 90),
+          birth: String(body.birth).slice(0, 10),
+          phone: String(body.phone).slice(0, 18),
+          province: String(body.province).slice(0, 40),
+          address: String(body.address).slice(0, 140),
+          details: String(body.details || "").slice(0, 500),
+          status: "created",
+          createdAt: new Date().toISOString()
+        };
+
+        await putReq(env, item);
+        await notifyAdmin(env, item);
+
+        return json({ requestId: id, accessToken });
+
+      } catch (error) {
+        return json({
+          error: "تعذر إنشاء الطلب أو إشعار الإدارة"
+        }, 500);
+      }
+         }
+       if (
+      url.pathname === "/api/payment" &&
+      request.method === "POST"
+    ) {
+      try {
+        const form = await request.formData();
+        const id = String(form.get("requestId") || "");
+        const token = String(form.get("accessToken") || "");
+        const file = form.get("proof");
+
+        const item = await getReq(env, id);
+
+        if (!item || item.accessToken !== token) {
+          return json({
+            error: "بيانات المتابعة غير صحيحة"
+          }, 403);
+        }
+
+        if (
+          !(file instanceof File) ||
+          file.size > 4 * 1024 * 1024 ||
+          !["image/jpeg", "image/png", "image/webp"].includes(file.type)
+        ) {
+          return json({
+            error: "صورة الإيصال غير صالحة أو أكبر من 4MB"
+          }, 400);
+        }
+
+        const telegramForm = new FormData();
+        telegramForm.append("chat_id", env.ADMIN_CHAT_ID);
+        telegramForm.append(
+          "photo",
+          file,
+          file.name || "receipt.jpg"
+        );
+        telegramForm.append(
+          "caption",
+          `إثبات دفع لمراجعة يدوية — الطلب ${id}\n` +
+          `ملاحظة: ${String(form.get("paymentNote") || "").slice(0, 160)}\n` +
+          `لا تعتبر الصورة إثباتاً نهائياً حتى التحقق منها.`
+        );
+
+        const response = await fetch(
+          `https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`,
+          {
+            method: "POST",
+            body: telegramForm
+          }
+        );
+
+        const result = await response.json();
+
+        if (!result.ok) {
+          throw new Error("Telegram upload failed");
+        }
+
+        item.status = "payment_received";
+        item.paymentReceivedAt = new Date().toISOString();
+
+        await putReq(env, item);
+
+        await tg(env, "sendMessage", {
+          chat_id: env.ADMIN_CHAT_ID,
+          text:
+            `وصل إثبات دفع للطلب ${id}. ` +
+            `راجع الصورة، ثم استخدم أزرار الطلب الأصلي للموافقة أو الرفض.`
+        });
+
+        return json({ ok: true });
+
+      } catch (error) {
+        return json({
+          error: "تعذر إرسال إثبات الدفع. حاول لاحقاً."
+        }, 500);
+      }
+    }
+
+    if (
+      url.pathname === "/api/status" &&
+      request.method === "GET"
+    ) {
+      const id = url.searchParams.get("id") || "";
+      const token = url.searchParams.get("token") || "";
+
+      const item = await getReq(env, id);
+
+      if (!item || item.accessToken !== token) {
+        return json({
+          error: "الطلب غير موجود أو رابط المتابعة غير صحيح"
+        }, 404);
+      }
+
+      return json({
+        status: item.status,
+        createdAt: item.createdAt
+      });
+    }
+
+    return json({ error: "Not found" }, 404);
   }
-  if(url.pathname==="/api/create"&&req.method==="POST"){
-   try{
-    const b=await req.json();
-    for(const k of ["name","birth","phone","province","address"])if(!String(b[k]||"").trim())return json({error:"يرجى إكمال الحقول المطلوبة"},400);
-    if(!b.consent)return json({error:"الموافقة على استخدام البيانات مطلوبة"},400);
-    const id="MLF-"+Date.now().toString(36).toUpperCase()+"-"+random(3).toUpperCase();
-    const accessToken=random(24);
-    const x={id,accessToken,name:String(b.name).slice(0,90),birth:String(b.birth).slice(0,10),phone:String(b.phone).slice(0,18),province:String(b.province).slice(0,40),address:String(b.address).slice(0,140),details:String(b.details||"").slice(0,500),status:"created",createdAt:new Date().toISOString()};
-    await putReq(env,x);await notifyAdmin(env,x,null);
-    return json({requestId:id,accessToken});
-   }catch(e){return json({error:"تعذر إنشاء الطلب أو إشعار الإدارة"},500);}
-  }
-  if(url.pathname==="/api/payment"&&req.method==="POST"){
-   try{
-    const fd=await req.formData(),id=String(fd.get("requestId")||""),token=String(fd.get("accessToken")||""),file=fd.get("proof");
-    const x=await getReq(env,id);if(!x||x.accessToken!==token)return json({error:"بيانات المتابعة غير صحيحة"},403);
-    if(!(file instanceof File)||file.size>4*1024*1024||!["image/jpeg","image/png","image/webp"].includes(file.type))return json({error:"صورة الإيصال غير صالحة أو أكبر من 4MB"},400);
-    // The image is forwarded to the private admin chat and is not stored in KV.
-    const tgForm=new FormData();tgForm.append("chat_id",env.ADMIN_CHAT_ID);tgForm.append("photo",file,file.name||"receipt.jpg");
-    tgForm.append("caption",`إثبات دفع لمراجعة يدوية — الطلب ${id}\nملاحظة: ${String(fd.get("paymentNote")||"").slice(0,160)}\nلا تعتبر الصورة إثباتاً نهائياً حتى التحقق منها.`);
-    const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`,{method:"POST",body:tgForm});const j=await r.json();if(!j.ok)throw new Error("telegram upload failed");
-    x.status="payment_received";x.paymentReceivedAt=new Date().toISOString();await putReq(env,x);
-    await tg(env,"sendMessage",{chat_id:env.ADMIN_CHAT_ID,text:`وصل إثبات دفع للطلب ${id}. راجع الصورة السابقة، ثم استخدم أزرار الطلب الأصلي للموافقة أو الرفض.`});
-    return json({ok:true});
-   }catch(e){return json({error:"تعذر إرسال إثبات الدفع. حاول لاحقاً."},500);}
-  }
-  if(url.pathname==="/api/status"&&req.method==="GET"){
-   const id=url.searchParams.get("id")||"",token=url.searchParams.get("token")||"",x=await getReq(env,id);
-   if(!x||x.accessToken!==token)return json({error:"الطلب غير موجود أو رابط المتابعة غير صحيح"},404);
-   return json({status:x.status,createdAt:x.createdAt});
-  }
-  return json({error:"Not found"},404);
- }
 };
