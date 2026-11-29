@@ -200,23 +200,39 @@ export default {
     ) {
       const key = url.searchParams.get("key") || "";
 
-      if (
-        !env.WEBHOOK_SETUP_KEY ||
-        key !== env.WEBHOOK_SETUP_KEY
-      ) {
+      
+    if (url.pathname === "/admin/setup" && request.method === "GET") {
+      return new Response(`<!doctype html>
+<html lang="ar" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إعداد البوت</title>
+<body style="font-family:Arial;padding:25px;max-width:420px;margin:auto">
+<h2>ربط بوت تلغرام</h2>
+<form method="POST" action="/admin/set-webhook">
+<input name="key" type="password" placeholder="أدخل مفتاح الإعداد" required
+style="width:100%;padding:14px;box-sizing:border-box">
+<button style="margin-top:15px;padding:14px;width:100%">ربط البوت</button>
+</form>
+</body></html>`, {
+        headers: { "Content-Type": "text/html; charset=utf-8" }
+      });
+    }
+
+    if (url.pathname === "/admin/set-webhook" && request.method === "POST") {
+      const form = await request.formData();
+      const key = String(form.get("key") || "");
+
+      if (!env.WEBHOOK_SETUP_KEY || key !== env.WEBHOOK_SETUP_KEY) {
         return json({ error: "Unauthorized" }, 401, "*");
       }
 
       if (!env.TELEGRAM_WEBHOOK_SECRET) {
-        return json({
-          error: "TELEGRAM_WEBHOOK_SECRET is missing"
-        }, 500, "*");
+        return json({ error: "TELEGRAM_WEBHOOK_SECRET is missing" }, 500, "*");
       }
 
-      const webhookUrl = `${url.origin}/telegram-webhook`;
-
       const result = await tg(env, "setWebhook", {
-        url: webhookUrl,
+        url: `${url.origin}/telegram-webhook`,
         secret_token: env.TELEGRAM_WEBHOOK_SECRET,
         allowed_updates: ["message", "callback_query"],
         drop_pending_updates: true
@@ -228,6 +244,7 @@ export default {
         message: "Telegram webhook configured"
       }, 200, "*");
     }
+
 
     if (
       url.pathname === "/telegram-webhook" &&
